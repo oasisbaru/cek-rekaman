@@ -1,7 +1,7 @@
 name: Cek rekaman
 on:
   schedule:
-    - cron: "17 20 * * *"   # 03.17 WIB
+    - cron: "53 19 * * *"   # 02.53 WIB
   workflow_dispatch:
     inputs:
       akun:
@@ -14,7 +14,7 @@ concurrency:
 jobs:
   cek:
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
@@ -41,4 +41,4 @@ jobs:
         env:
           TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
           CHAT: ${{ secrets.TELEGRAM_CHAT_ID }}
-        run: curl -s -o /dev/null "https://api.telegram.org/bot$TOKEN/sendMessage" --data-urlencode "chat_id=$CHAT" --data-urlencode "text=⚠️ Cek rekaman gagal. Lihat tab Actions."
+        run: curl -s -o /dev/null "https://api.telegram.org/bot$TOKEN/sendMessage" --data-urlencode "chat_id=$CHAT" --data-urlencode "text=⚠️ Cek rekaman gagal. Lihat tab Actions. Jangan jalankan multi.bat jam 02.45-05.00 WIB."
