@@ -108,27 +108,34 @@ def ambil(cdp):
 
 
 def baca_rekaman(page, kartu):
-    """Buka satu kartu streamer. Hasilkan daftar rekaman, atau None kalau ID tidak terbaca."""
-    total = re.search(r"Recordings:\s*([\d.,]+)\s*total", kartu.text_content() or "")
-    if total and int(re.sub(r"\D", "", total.group(1)) or 0) == 0:
-        return []
+    """Buka satu kartu streamer. Hasilkan daftar rekaman, atau None kalau gagal dimuat."""
     isi = kartu.locator(".recordings-streamer-content")
     if not isi.is_visible():
         kartu.locator(".recordings-streamer-name-text").click(timeout=15000)
     daftar = kartu.locator(".recordings-recording-card[data-recording-id]")
-    try:
-        daftar.first.wait_for(state="attached", timeout=30000)
-    except Exception:
-        return None
-    page.wait_for_timeout(2000)
-    return daftar.evaluate_all("""es => es.map(e => ({
-        id: e.dataset.recordingId,
-        premium: e.classList.contains('recordings-stats-card')
-    }))""")
+    akhir = time.time() + 30
+    kosong_sejak = None
+    while time.time() < akhir:
+        if daftar.count():
+            page.wait_for_timeout(2000)
+            return daftar.evaluate_all("""es => es.map(e => ({
+                id: e.dataset.recordingId,
+                premium: e.classList.contains('recordings-stats-card')
+            }))""")
+        teks = kartu.text_content() or ""
+        total = re.search(r"Recordings\s*:?\s*([\d.,]+)\s*total", teks, re.I)
+        ada_total = total and re.sub(r"\D", "", total.group(1)).strip("0")
+        if "No recordings yet" in teks and not ada_total:
+            kosong_sejak = kosong_sejak or time.time()
+            if time.time() - kosong_sejak >= 3:  # beri waktu kalau daftar lama menyusul
+                return []
+        page.wait_for_timeout(500)
+    return None
 
 
 def cek_akun(browser, a, catatan, baru):
     """Cek satu akun. baru = {akun: {streamer: jumlah}}."""
+    langkah = "ambil sesi"
     jalur = f"/accounts/{quote(a['id'], safe='')}/session"
     cookies = [c for c in api(jalur)["cookies"]
                if milik_situs(c.get("domain", ""))
@@ -141,10 +148,12 @@ def cek_akun(browser, a, catatan, baru):
         user_agent=("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
                     f"(KHTML, like Gecko) Chrome/{versi}.0.0.0 Safari/537.36"))
     try:
+        langkah = "buka halaman"
         page = context.new_page()
         cdp = context.new_cdp_session(page)
         pasang(cdp, cookies)
         page.goto(f"https://{DOMAIN}/userrecordings", wait_until="domcontentloaded", timeout=90000)
+        langkah = "cek login"
         nama = page.locator("#dropdownUser1 .user-menu-name").first
         try:
             nama.wait_for(state="attached", timeout=30000)
@@ -155,19 +164,26 @@ def cek_akun(browser, a, catatan, baru):
             raise
         if nama.text_content().strip().lower() != a["account_name"].strip().lower():
             raise PerluLogin()
-        page.get_by_text(re.compile("streamers monitored", re.I)).first.wait_for(timeout=60000)
-        page.wait_for_timeout(5000)
+        langkah = "tunggu daftar streamer"
+        kartu_semua = page.locator("#recordings .recordings-streamer-card")
+        page.wait_for_function("""() =>
+            document.querySelector('#recordings .recordings-streamer-card') ||
+            /(^|[^\\d])0\\s*\\/\\s*\\d+\\s*streamers monitored/i.test(document.body.innerText)
+        """, timeout=60000)
+        page.wait_for_timeout(5000)  # angka 0 bisa muncul sebelum kartu selesai dimuat
 
-        h = {"streamer": 0, "gagal": 0, "kosong": 0, "awal": 0, "id": 0}
-        for kartu in page.locator("#recordings .recordings-streamer-card").all():
+        langkah = "baca kartu"
+        h = {"streamer": 0, "gagal": [], "kosong": [], "awal": 0, "id": 0}
+        for kartu in kartu_semua.all():
+            target = "?"
             try:
                 target = kartu.get_attribute("data-sr-target") or "?"
                 rekaman = baca_rekaman(page, kartu)
             except Exception:
-                h["gagal"] += 1
+                h["gagal"].append(f"{a['account_name']} · {target}")
                 continue
             if rekaman is None:  # catatan tidak diubah
-                h["kosong"] += 1
+                h["kosong"].append(f"{a['account_name']} · {target}")
                 continue
             h["streamer"] += 1
             h["id"] += len(rekaman)
@@ -182,8 +198,14 @@ def cek_akun(browser, a, catatan, baru):
                     milik[target] = milik.get(target, 0) + n
             catatan[k] = list(dict.fromkeys([r["id"] for r in rekaman] + (lama or [])))[:300]
 
+        langkah = "simpan sesi"
         api(jalur, "PUT", {"cookies": ambil(cdp)})
         return h
+    except PerluLogin:
+        raise
+    except Exception as e:
+        e.langkah = langkah
+        raise
     finally:
         context.close()
 
@@ -197,9 +219,9 @@ def susun_pesan(baru, total, dicek, perlu_login, gagal_akun):
     if total["awal"]:
         baris.append(f"Catatan awal dibuat untuk {total['awal']} streamer (belum dinotifikasi)")
     if total["kosong"]:
-        baris.append(f"⚠️ {total['kosong']} streamer punya rekaman tapi ID tidak terbaca")
+        baris.append("⚠️ Rekaman gagal dimuat: " + ", ".join(total["kosong"]))
     if total["gagal"]:
-        baris.append(f"⚠️ {total['gagal']} streamer gagal dibaca")
+        baris.append("⚠️ Streamer gagal dibaca: " + ", ".join(total["gagal"]))
     if perlu_login:
         baris.append("⚠️ Perlu login ulang: " + ", ".join(perlu_login))
     if gagal_akun:
@@ -220,25 +242,28 @@ def jalankan():
     print("Akun dicek:", len(akun))
 
     baru = {}
-    total = {"streamer": 0, "gagal": 0, "kosong": 0, "awal": 0, "id": 0}
+    total = {"streamer": 0, "gagal": [], "kosong": [], "awal": 0, "id": 0}
     with sync_playwright() as p:
         browser = p.chromium.launch()
         antrean = list(enumerate(akun, 1))
         for putaran in (1, 2):
             ulang = []
             for i, a in antrean:
+                mulai = time.time()
                 try:
                     h = cek_akun(browser, a, catatan, baru)
                     for k in total:
                         total[k] += h[k]
                     print(f"Akun {i}: {h['streamer']} streamer, {h['id']} ID, "
-                          f"{h['kosong']} tanpa ID, {h['gagal']} gagal")
+                          f"{len(h['kosong'])} gagal dimuat, {len(h['gagal'])} gagal dibaca "
+                          f"({time.time() - mulai:.0f} dtk)")
                 except PerluLogin:
                     perlu_login.append(a["account_name"])
                     print(f"Akun {i}: perlu login ulang")
                 except Exception as e:
                     ulang.append((i, a))
-                    print(f"Akun {i}: GAGAL ({type(e).__name__}), percobaan {putaran}")
+                    print(f"Akun {i}: GAGAL di '{getattr(e, 'langkah', '?')}' ({type(e).__name__}), "
+                          f"percobaan {putaran} ({time.time() - mulai:.0f} dtk)")
             antrean = ulang
         browser.close()
 
