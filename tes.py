@@ -1,64 +1,27 @@
-"""Cek rekaman baru di semua akun StreamRecorder, kirim ke Telegram.
-Repo public: log hanya berisi angka, tanpa nama akun atau streamer."""
-import base64
-import hashlib
+"""Tes: bisakah server GitHub login ke StreamRecorder? Log tanpa nama akun/streamer."""
 import json
 import os
 import re
-import sys
 import time
 import urllib.request
 from urllib.parse import quote
 
-from cryptography.fernet import Fernet
 from playwright.sync_api import sync_playwright
 
+API = os.environ["PANEL_URL"].rstrip("/")
+SANDI = os.environ["PANEL_PASSWORD"]
 DOMAIN = "streamrecorder.io"
-CATATAN = "catatan.bin"
-ENV = os.environ
-
-
-def http(url, method="GET", body=None, headers=None):
-    req = urllib.request.Request(
-        url, method=method, data=None if body is None else json.dumps(body).encode(),
-        headers={"Content-Type": "application/json", "User-Agent": "Mozilla/5.0 cek-rekaman",
-                 **(headers or {})})
-    with urllib.request.urlopen(req, timeout=60) as r:
-        return json.loads(r.read() or b"{}")
+langkah = "mulai"
 
 
 def api(path, method="GET", body=None):
-    return http(ENV["PANEL_URL"].rstrip("/") + path, method, body,
-                {"Authorization": f"Bearer {ENV['PANEL_PASSWORD']}"})
-
-
-def telegram(teks):
-    url = f"https://api.telegram.org/bot{ENV['TELEGRAM_TOKEN']}/sendMessage"
-    potongan = ""
-    for baris in teks.split("\n") + [None]:
-        if baris is None or len(potongan) + len(baris) > 3800:
-            if potongan.strip():
-                http(url, "POST", {"chat_id": ENV["TELEGRAM_CHAT_ID"], "text": potongan})
-                time.sleep(1)
-            potongan = ""
-        if baris is not None:
-            potongan += baris + "\n"
-
-
-def kunci():
-    return Fernet(base64.urlsafe_b64encode(hashlib.sha256(ENV["KUNCI_CATATAN"].encode()).digest()))
-
-
-def baca_catatan():
-    if not os.path.exists(CATATAN):
-        return {}
-    with open(CATATAN, "rb") as f:
-        return json.loads(kunci().decrypt(f.read()))
-
-
-def tulis_catatan(data):
-    with open(CATATAN, "wb") as f:
-        f.write(kunci().encrypt(json.dumps(data).encode()))
+    req = urllib.request.Request(
+        API + path, method=method,
+        data=None if body is None else json.dumps(body).encode(),
+        headers={"Authorization": f"Bearer {SANDI}", "Content-Type": "application/json",
+                 "User-Agent": "Mozilla/5.0 cek-rekaman"})
+    with urllib.request.urlopen(req, timeout=60) as r:
+        return json.loads(r.read() or b"{}")
 
 
 def milik_situs(domain):
@@ -102,127 +65,106 @@ def ambil(cdp):
     return hasil
 
 
-def baca_rekaman(page, kartu):
-    """Buka satu kartu streamer, hasilkan daftar rekamannya."""
-    if (kartu.get_attribute("data-sr-latest-recording") or "0") == "0":
-        return []
-    isi = kartu.locator(".recordings-streamer-content")
-    if not isi.is_visible():
-        kartu.locator(".recordings-streamer-name-text").click(timeout=15000)
-    daftar = isi.locator(".recordings-recording-card[data-recording-id]")
-    daftar.first.wait_for(state="attached", timeout=30000)
-    page.wait_for_timeout(2000)
-    return daftar.evaluate_all("""es => es.map(e => ({
-        id: e.dataset.recordingId,
-        premium: e.classList.contains('recordings-stats-card'),
-        teks: e.textContent.replace(/\\s+/g, ' ')
-    }))""")
-
-
-def rincian(teks):
-    tanggal = re.search(r"\d\d/\d\d/\d{4} \d\d:\d\d(:\d\d)? ?[AP]M", teks)
-    durasi = re.search(r"(?<![\d:])\d{1,2}:\d\d:\d\d(?![\d:]| ?[AP]M)", teks)
-    hapus = re.search(r"\d+p in (\d+[dhm] ?)+", teks)
-    bagian = [tanggal and tanggal.group(), durasi and durasi.group(),
-              hapus and "dihapus: " + hapus.group().strip()]
-    return " · ".join(b for b in bagian if b)
-
-
-def cek_akun(browser, a, catatan, baru):
-    """Hasilkan (jumlah streamer terbaca, jumlah streamer gagal, jumlah streamer pertama kali)."""
-    jalur = f"/accounts/{quote(a['id'], safe='')}/session"
-    cookies = [c for c in api(jalur)["cookies"]
-               if milik_situs(c.get("domain", ""))
-               and (c.get("session") or not c.get("expirationDate") or c["expirationDate"] > time.time())]
-    if not cookies:
-        raise RuntimeError("cookies kedaluwarsa")
-    versi = browser.version.split(".")[0]
-    context = browser.new_context(
-        timezone_id="Asia/Jakarta", locale="en-US", viewport={"width": 1366, "height": 900},
-        user_agent=("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-                    f"(KHTML, like Gecko) Chrome/{versi}.0.0.0 Safari/537.36"))
-    try:
-        page = context.new_page()
-        cdp = context.new_cdp_session(page)
-        pasang(cdp, cookies)
-        page.goto(f"https://{DOMAIN}/userrecordings", wait_until="domcontentloaded", timeout=90000)
-        nama = page.locator("#dropdownUser1 .user-menu-name").first
-        nama.wait_for(state="attached", timeout=30000)
-        if nama.text_content().strip().lower() != a["account_name"].strip().lower():
-            raise RuntimeError("nama akun tidak cocok")
-        page.get_by_text(re.compile("streamers monitored", re.I)).first.wait_for(timeout=60000)
-        page.wait_for_timeout(5000)
-
-        baik = gagal = awal = 0
-        for kartu in page.locator("#recordings .recordings-streamer-card").all():
-            try:
-                target = kartu.get_attribute("data-sr-target") or "?"
-                rekaman = baca_rekaman(page, kartu)
-            except Exception:
-                gagal += 1
-                continue
-            baik += 1
-            k = f"{a['id']}|{target.lower()}"
-            lama = catatan.get(k)
-            if lama is None:
-                awal += 1
-            else:
-                baru += [(a["account_name"], target, rincian(r["teks"]))
-                         for r in rekaman if not r["premium"] and r["id"] not in lama]
-            catatan[k] = list(dict.fromkeys([r["id"] for r in rekaman] + (lama or [])))[:300]
-
-        api(jalur, "PUT", {"cookies": ambil(cdp)})
-        return baik, gagal, awal
-    finally:
-        context.close()
-
-
-def jalankan():
-    catatan = baca_catatan()
+def tes():
+    global langkah
+    langkah = "ambil daftar akun dari panel"
     akun = sorted((a for a in api("/accounts")["accounts"]
                    if a["site"].lower().removeprefix("www.") == DOMAIN and a.get("status") != "expired"),
                   key=lambda a: a["account_name"].lower())
-    batas = int(ENV.get("BATAS_AKUN") or 0)
-    if batas:
-        akun = akun[:batas]
-    print("Akun dicek:", len(akun))
+    print("Akun aktif:", len(akun))
 
-    baru, akun_gagal = [], []
-    baik = gagal = awal = 0
+    langkah = "ambil sesi"
+    jalur = f"/accounts/{quote(akun[0]['id'], safe='')}/session"
+    cookies = [c for c in api(jalur)["cookies"]
+               if milik_situs(c.get("domain", ""))
+               and (c.get("session") or not c.get("expirationDate") or c["expirationDate"] > time.time())]
+    print("Cookies berlaku:", len(cookies))
+
     with sync_playwright() as p:
         browser = p.chromium.launch()
-        for i, a in enumerate(akun, 1):
+        versi = browser.version.split(".")[0]
+        context = browser.new_context(user_agent=(
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+            f"(KHTML, like Gecko) Chrome/{versi}.0.0.0 Safari/537.36"))
+        page = context.new_page()
+        minta = []  # permintaan data yang dibuat halaman
+        page.on("request", lambda r: minta.append((r.method, r.url))
+                if r.resource_type in ("xhr", "fetch") and DOMAIN in r.url else None)
+        cdp = context.new_cdp_session(page)
+
+        langkah = "pasang cookies"
+        pasang(cdp, cookies)
+
+        langkah = "buka halaman Recordings"
+        jawab = page.goto(f"https://{DOMAIN}/userrecordings",
+                          wait_until="domcontentloaded", timeout=90000)
+        print("Kode HTTP:", jawab.status if jawab else "?")
+        if re.search("just a moment|attention required", page.title(), re.I):
+            print("Halaman verifikasi bot muncul.")
+
+        langkah = "cek login"
+        page.locator("#dropdownUser1 .user-menu-name").first.wait_for(state="attached", timeout=30000)
+        print("LOGIN BERHASIL")
+
+        langkah = "simpan sesi terbaru"
+        api(jalur, "PUT", {"cookies": ambil(cdp)})
+
+        langkah = "baca kartu streamer"
+        page.get_by_text(re.compile("streamers monitored", re.I)).first.wait_for(timeout=60000)
+        page.wait_for_timeout(8000)
+        kartu = page.locator("#recordings .recordings-streamer-card")
+        teks = [k.text_content() or "" for k in kartu.all()]
+        total = [m.group(1) for t in teks if (m := re.search(r"(\d+)\s*total", t, re.I))]
+        print("Kartu streamer:", len(teks))
+        print("Kartu dengan jumlah rekaman:", len(total), "| jumlah:", sum(map(int, total)))
+        print("ID rekaman terbaca:", sum(len(re.findall(r"\d{8,}\s*\(\d+\)", t)) for t in teks))
+
+        langkah = "buka kartu pertama"
+        nama = {(k.get_attribute("data-sr-target") or "").lstrip("@").lower() for k in kartu.all()} - {""}
+
+        def samarkan(x):
+            for n in nama:
+                x = re.sub(re.escape(n), "X", x, flags=re.I)
+            return re.sub(r"\d+", "N", x)
+
+        pertama = kartu.first
+        pertama.evaluate("e => e.scrollIntoView()")
+        page.wait_for_timeout(5000)
+        pola = re.compile(r"\d{8,}\s*\(\d+\)")
+
+        def susunan(judul):
+            # hanya nama tag, kelas, dan nama atribut, tanpa isi
+            baris = pertama.evaluate("""k => [k, ...k.querySelectorAll('*')].map(e => {
+                const buka = e.getAttribute('data-bs-toggle');
+                return e.tagName.toLowerCase() + '.' + [...e.classList].join('.')
+                    + ' [' + [...e.attributes].map(a => a.name).filter(n => n !== 'class').join(' ') + ']'
+                    + (buka ? ' toggle=' + buka : '');
+            })""")
+            unik = list(dict.fromkeys(baris))
+            print(f"--- {judul}: {len(baris)} elemen ---")
+            for b in unik[:120]:
+                print(samarkan(b))
+
+        susunan("sebelum dibuka")
+        tombol = pertama.locator('[data-bs-toggle="collapse"]').filter(visible=True)
+        print("Tombol buka terlihat:", tombol.count())
+        if tombol.count() and not pola.search(pertama.text_content() or ""):
             try:
-                x, y, z = cek_akun(browser, a, catatan, baru)
-                baik, gagal, awal = baik + x, gagal + y, awal + z
-                print(f"Akun {i}: {x} streamer terbaca, {y} gagal")
+                tombol.last.click(timeout=10000)
+                page.wait_for_timeout(8000)
+                susunan("sesudah dibuka")
             except Exception as e:
-                akun_gagal.append(a["account_name"])
-                print(f"Akun {i}: GAGAL ({type(e).__name__})")
+                print("Gagal klik:", type(e).__name__)
+        print("ID setelah dicoba:", len(pola.findall(pertama.text_content() or "")))
+        for metode, url in dict.fromkeys(minta):
+            jalur, _, query = url.split(DOMAIN, 1)[1].partition("?")
+            kunci = " ".join(q.split("=")[0] for q in query.split("&") if q)
+            print("Data:", metode, samarkan(jalur), samarkan(kunci))
         browser.close()
 
-    baris = [f"🔔 {len(baru)} rekaman baru" if baru else "Tidak ada rekaman baru."]
-    terakhir = None
-    for nama, target, info in baru:
-        if (nama, target) != terakhir:
-            baris += ["", f"{nama} · {target}"]
-            terakhir = (nama, target)
-        baris.append(f"- {info or 'rekaman baru'}")
-    baris += ["", f"Dicek: {len(akun)} akun, {baik} streamer"]
-    if awal:
-        baris.append(f"Catatan awal dibuat untuk {awal} streamer (belum dinotifikasi)")
-    if gagal:
-        baris.append(f"⚠️ {gagal} streamer gagal dibaca")
-    if akun_gagal:
-        baris.append("⚠️ Akun gagal: " + ", ".join(akun_gagal))
 
-    telegram("\n".join(baris))  # catatan baru disimpan hanya kalau pesan terkirim
-    tulis_catatan(catatan)
-    print(f"Selesai: {len(baru)} baru, {awal} catatan awal, {len(akun_gagal)} akun gagal")
-
-
-if __name__ == "__main__":
-    try:
-        jalankan()
-    except Exception as e:  # pesan asli tidak dicetak karena log repo public
-        sys.exit(f"GAGAL ({type(e).__name__})")
+try:
+    tes()
+    print("Tes selesai.")
+except Exception as e:  # pesan asli tidak dicetak karena log repo public
+    raise SystemExit(f"GAGAL di langkah '{langkah}' ({type(e).__name__})")
