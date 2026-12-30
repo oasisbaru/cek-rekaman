@@ -1,0 +1,44 @@
+name: Cek rekaman
+on:
+  schedule:
+    - cron: "17 20 * * *"   # 03.17 WIB
+  workflow_dispatch:
+    inputs:
+      akun:
+        description: "Jumlah akun yang dicek (0 = semua)"
+        default: "0"
+permissions:
+  contents: write
+concurrency:
+  group: cek-rekaman
+jobs:
+  cek:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: pip install playwright==1.55.0 cryptography==45.0.7
+      - run: playwright install --with-deps chromium
+      - run: python cek.py
+        env:
+          BATAS_AKUN: ${{ inputs.akun }}
+          PANEL_URL: ${{ secrets.PANEL_URL }}
+          PANEL_PASSWORD: ${{ secrets.PANEL_PASSWORD }}
+          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          KUNCI_CATATAN: ${{ secrets.KUNCI_CATATAN }}
+      - name: Simpan catatan
+        run: |
+          git config user.name "cek-rekaman"
+          git config user.email "actions@users.noreply.github.com"
+          git add catatan.bin
+          git diff --cached --quiet || (git commit -m "catatan" && git push)
+      - name: Kabari kalau gagal
+        if: failure()
+        env:
+          TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          CHAT: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: curl -s -o /dev/null "https://api.telegram.org/bot$TOKEN/sendMessage" --data-urlencode "chat_id=$CHAT" --data-urlencode "text=⚠️ Cek rekaman gagal. Lihat tab Actions."
