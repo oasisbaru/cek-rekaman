@@ -87,6 +87,9 @@ def tes():
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
             f"(KHTML, like Gecko) Chrome/{versi}.0.0.0 Safari/537.36"))
         page = context.new_page()
+        minta = []  # permintaan data yang dibuat halaman
+        page.on("request", lambda r: minta.append((r.method, r.url))
+                if r.resource_type in ("xhr", "fetch") and DOMAIN in r.url else None)
         cdp = context.new_cdp_session(page)
 
         langkah = "pasang cookies"
@@ -115,6 +118,37 @@ def tes():
         print("Kartu streamer:", len(teks))
         print("Kartu dengan jumlah rekaman:", len(total), "| jumlah:", sum(map(int, total)))
         print("ID rekaman terbaca:", sum(len(re.findall(r"\d{8,}\s*\(\d+\)", t)) for t in teks))
+
+        langkah = "buka kartu pertama"
+        nama = {(k.get_attribute("data-sr-target") or "").lstrip("@").lower() for k in kartu.all()} - {""}
+
+        def samarkan(x):
+            for n in nama:
+                x = re.sub(re.escape(n), "X", x, flags=re.I)
+            return re.sub(r"\d+", "N", x)
+
+        pertama = kartu.first
+        pertama.scroll_into_view_if_needed()
+        page.wait_for_timeout(5000)
+        pola = re.compile(r"\d{8,}\s*\(\d+\)")
+        if not pola.search(pertama.text_content() or ""):
+            pertama.locator("button").last.click(timeout=10000)  # tombol panah buka/tutup
+            page.wait_for_timeout(8000)
+        print("ID setelah kartu dibuka:", len(pola.findall(pertama.text_content() or "")))
+        struktur = pertama.evaluate("""k => {
+            const kelas = new Set(), data = new Set();
+            for (const e of [k, ...k.querySelectorAll('*')]) {
+                e.classList.forEach(c => kelas.add(c));
+                for (const a of e.attributes) if (a.name.startsWith('data-')) data.add(a.name);
+            }
+            return [[...kelas].join(' '), [...data].join(' ')];
+        }""")
+        print("Kelas:", samarkan(struktur[0]))
+        print("Atribut:", samarkan(struktur[1]))
+        for metode, url in dict.fromkeys(minta):
+            jalur, _, query = url.split(DOMAIN, 1)[1].partition("?")
+            kunci = " ".join(q.split("=")[0] for q in query.split("&") if q)
+            print("Data:", metode, samarkan(jalur), samarkan(kunci))
         browser.close()
 
 
