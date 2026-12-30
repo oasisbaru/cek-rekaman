@@ -22,7 +22,8 @@ jobs:
           python-version: "3.12"
       - run: pip install playwright==1.55.0 cryptography==45.0.7
       - run: playwright install --with-deps chromium
-      - run: python cek.py
+      - run: python -u cek.py
+        timeout-minutes: 75
         env:
           BATAS_AKUN: ${{ inputs.akun }}
           PANEL_URL: ${{ secrets.PANEL_URL }}
@@ -37,8 +38,8 @@ jobs:
           git add catatan.bin
           git diff --cached --quiet || (git commit -m "catatan" && git push)
       - name: Kabari kalau gagal
-        if: failure()
+        if: failure() || cancelled()
         env:
           TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
           CHAT: ${{ secrets.TELEGRAM_CHAT_ID }}
-        run: curl -s -o /dev/null "https://api.telegram.org/bot$TOKEN/sendMessage" --data-urlencode "chat_id=$CHAT" --data-urlencode "text=⚠️ Cek rekaman gagal. Lihat tab Actions. Jangan jalankan multi.bat jam 02.45-05.00 WIB."
+        run: curl -s -o /dev/null "https://api.telegram.org/bot$TOKEN/sendMessage" --data-urlencode "chat_id=$CHAT" --data-urlencode "text=⚠️ Cek rekaman gagal atau dihentikan. Lihat tab Actions. Jangan jalankan multi.bat jam 02.45-05.00 WIB."
